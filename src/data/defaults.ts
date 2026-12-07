@@ -1,6 +1,21 @@
-import { CalendarData, WorkBlock, WorkType } from '../types';
+import { CalendarData, CalendarSettings, WorkBlock, WorkType } from '../types';
 import { DISTINCT_PALETTE } from '../utils/colors';
 import { addDays, getStartOfWeek, getTodayKey } from '../utils/dates';
+import { getBrowserTimeZone } from '../utils/timezones';
+
+export function createDefaultSettings(): CalendarSettings {
+  return {
+    weekStartsOn: 1,
+    showWeekends: true,
+    primaryTimeZone: getBrowserTimeZone(),
+    secondaryTimeZone: null,
+    secondaryTimeZoneLabel: '',
+    showHolidays: true,
+    defaultReminderMinutes: 10,
+    notificationsEnabled: false,
+    timeFormat: '24h',
+  };
+}
 
 export function createDefaultData(): CalendarData {
   const today = getTodayKey();
@@ -47,14 +62,17 @@ export function createDefaultData(): CalendarData {
   const blocks: WorkBlock[] = [
     {
       id: 'blk-1',
-      title: 'Sprint 核心架構實作（可拖曳邊緣拉寬或拉長）',
+      title: 'Sprint 核心架構專注開發',
       typeId: 'type-work',
       startDate: monday,
       endDate: addDays(monday, 2),
       startMin: 540, // 09:00
       endMin: 720, // 12:00
       allDay: false,
-      notes: '這是一個跨 3 天的 2D Work Block，你可以直接拖曳四邊或四角縮放！',
+      eventType: 'focusTime',
+      busyStatus: 'busy',
+      reminders: [{ method: 'popup', minutes: 10 }],
+      notes: '跨 3 天的 2D Work Block，可直接拖曳四邊或四角縮放！',
     },
     {
       id: 'blk-2',
@@ -65,7 +83,17 @@ export function createDefaultData(): CalendarData {
       startMin: 840, // 14:00
       endMin: 930, // 15:30
       allDay: false,
-      notes: '同步本週各模組里程碑',
+      eventType: 'default',
+      location: '3F 創新會議室 / 線上',
+      meetingUrl: 'https://meet.google.com',
+      recurrence: { freq: 'WEEKLY', interval: 1, byDay: [1] },
+      attendees: [
+        { email: 'pm@team.local', displayName: '產品經理', responseStatus: 'accepted' },
+        { email: 'design@team.local', displayName: 'UI 設計師', responseStatus: 'tentative' },
+      ],
+      reminders: [{ method: 'popup', minutes: 15 }],
+      busyStatus: 'busy',
+      notes: '每週一固定同步各模組里程碑與設計進度',
     },
     {
       id: 'blk-3',
@@ -76,27 +104,38 @@ export function createDefaultData(): CalendarData {
       startMin: 840, // 14:00
       endMin: 1050, // 17:30
       allDay: false,
+      eventType: 'default',
+      busyStatus: 'busy',
       notes: '多尺度視圖互動與色彩系統打磨',
     },
     {
       id: 'blk-4',
-      title: '系統設計論文精讀',
+      title: '整理本週里程碑檢核清單',
       typeId: 'type-study',
-      startDate: addDays(monday, 3),
-      endDate: addDays(monday, 4),
-      startMin: 570, // 09:30
-      endMin: 720, // 12:00
+      startDate: addDays(monday, 2),
+      endDate: addDays(monday, 2),
+      startMin: 780, // 13:00
+      endMin: 840, // 14:00
       allDay: false,
+      eventType: 'task',
+      completed: false,
+      reminders: [{ method: 'popup', minutes: 10 }],
+      notes: '完成後可直接勾選待辦事項核取方塊',
     },
     {
       id: 'blk-5',
       title: '晨間跑步訓練',
       typeId: 'type-fitness',
       startDate: addDays(monday, 1),
-      endDate: addDays(monday, 4),
+      endDate: addDays(monday, 1),
       startMin: 420, // 07:00
       endMin: 480, // 08:00
       allDay: false,
+      eventType: 'default',
+      location: '河濱公園步道',
+      recurrence: { freq: 'WEEKLY', interval: 1, byDay: [2, 4, 6] },
+      reminders: [{ method: 'popup', minutes: 15 }],
+      busyStatus: 'free',
     },
     {
       id: 'blk-6',
@@ -107,23 +146,30 @@ export function createDefaultData(): CalendarData {
       startMin: 0,
       endMin: 1440,
       allDay: true,
+      eventType: 'default',
+      busyStatus: 'free',
       notes: '在月/年/日視圖及全天列可水平拉寬調整天數',
     },
     {
       id: 'blk-7',
-      title: '週末放鬆與閱讀',
-      typeId: 'type-personal',
-      startDate: addDays(monday, 5),
-      endDate: addDays(monday, 6),
-      startMin: 600, // 10:00
-      endMin: 840, // 14:00
-      allDay: false,
+      title: '遠端居家辦公',
+      typeId: 'type-work',
+      startDate: addDays(monday, 4),
+      endDate: addDays(monday, 4),
+      startMin: 0,
+      endMin: 1440,
+      allDay: true,
+      eventType: 'workingLocation',
+      workingLocation: 'home',
+      busyStatus: 'free',
     },
   ];
 
   return {
-    version: 1,
+    version: 2,
     types,
     blocks,
+    trashedBlocks: [],
+    settings: createDefaultSettings(),
   };
 }

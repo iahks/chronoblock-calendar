@@ -120,6 +120,32 @@ export function formatTime(minutes: number): string {
   return `${pad2(h)}:${pad2(m)}`;
 }
 
+export function formatTimeDisplay(minutes: number, timeFormat: '24h' | '12h' = '24h'): string {
+  const clamped = Math.max(0, Math.min(1440, Math.round(minutes)));
+  if (timeFormat === '24h') return formatTime(clamped);
+  if (clamped === 1440) return '12:00 AM';
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  const suffix = h < 12 ? 'AM' : 'PM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${pad2(m)} ${suffix}`;
+}
+
+export function getOrderedWeekdays(weekStartsOn: 0 | 1, showWeekends = true): number[] {
+  const full = weekStartsOn === 0 ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6, 0];
+  return showWeekends ? full : full.filter((d) => d !== 0 && d !== 6);
+}
+
+export function formatReminderLabel(minutes: number): string {
+  if (minutes <= 0) return '活動開始時';
+  if (minutes < 60) return `${minutes} 分鐘前`;
+  if (minutes % 1440 === 0) return `${minutes / 1440} 天前`;
+  if (minutes % 60 === 0) return `${minutes / 60} 小時前`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return `${h} 小時 ${m} 分前`;
+}
+
 export function parseTimeToMinutes(timeStr: string): number {
   const [hStr, mStr] = timeStr.split(':');
   const h = Number(hStr);

@@ -1,4 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Circle,
+  Headphones,
+  Home,
+  MapPin,
+  Plane,
+  Repeat,
+} from 'lucide-react';
 import { Granularity, ResizeEdge, WorkBlock, WorkType } from '../types';
 import { getContrastTextColor, rgbaToCss, rgbToCss } from '../utils/colors';
 import {
@@ -6,11 +15,10 @@ import {
   blockOverlapsDateRange,
   diffDays,
   formatDateShort,
-  formatTime,
+  formatTimeDisplay,
   getPeriodForMinute,
   getPeriodSpanLabel,
   getTodayKey,
-  layoutSpanningTracks,
   parseDateKey,
   PERIOD_BOUNDARIES,
   PERIOD_SLOTS,
@@ -18,6 +26,10 @@ import {
   snapToNearestPeriodBoundary,
   WEEKDAYS_ZH,
 } from '../utils/dates';
+import {
+  formatHourInSecondaryTimeZone,
+  getShortTimeZoneLabel,
+} from '../utils/timezones';
 
 interface TimelineViewProps {
   granularity: 'period' | 'hour' | 'minute';
@@ -27,10 +39,19 @@ interface TimelineViewProps {
   typesMap: Map<string, WorkType>;
   activeType: WorkType;
   selectedBlockId: string | null;
+  timeFormat: '24h' | '12h';
+  primaryTimeZone: string;
+  secondaryTimeZone: string | null;
+  secondaryTimeZoneLabel?: string;
   onSelectBlock: (id: string | null) => void;
+  onInspectBlock: (block: WorkBlock, pos: { x: number; y: number }) => void;
   onEditBlock: (block: WorkBlock) => void;
-  onUpdateBlock: (id: string, patch: Partial<Omit<WorkBlock, 'id'>>) => void;
+  onMoveOrResizeBlock: (
+    block: WorkBlock,
+    patch: Partial<Omit<WorkBlock, 'id'>>
+  ) => void;
   onCreateBlock: (block: Omit<WorkBlock, 'id'>) => WorkBlock;
+  onToggleTaskCompleted: (block: WorkBlock) => void;
   onZoomToDate?: (dateKey: string, targetGranularity: Granularity) => void;
 }
 
@@ -59,16 +80,83 @@ interface OverlapSlot {
   colCount: number;
 }
 
+interface VisibleSpanItem {
+  block: WorkBlock;
+  track: number;
+  startCol: number;
+  endCol: number;
+  clippedLeft: boolean;
+  clippedRight: boolean;
+}
+
+function getVisibleColSpan(
+  block: WorkBlock,
+  days: string[]
+): { startCol: number; endCol: number; clippedLeft: boolean; clippedRight: boolean } | null {
+  let startCol = -1;
+  let endCol = -1;
+  for (let i = 0; i < days.length; i++) {
+    if (days[i] >= block.startDate && days[i] <= block.endDate) {
+      if (startCol === -1) startCol = i;
+      endCol = i;
+    }
+  }
+  if (startCol === -1) return null;
+  return {
+    startCol,
+    endCol,
+    clippedLeft: block.startDate < days[0],
+    clippedRight: block.endDate > days[days.length - 1],
+  };
+}
+
+function layoutAllDayForDays(
+  blocks: WorkBlock[],
+  days: string[]
+): { items: VisibleSpanItem[]; trackCount: number } {
+  const mapped: Omit<VisibleSpanItem, 'track'>[] = [];
+  for (const block of blocks) {
+    const span = getVisibleColSpan(block, days);
+    if (!span) continue;
+    mapped.push({ block, ...span });
+  }
+  mapped.sort((a, b) => {
+    if (a.startCol !== b.startCol) return a.startCol - b.startCol;
+    const spanA = a.endCol - a.startCol;
+    const spanB = b.endCol - b.startCol;
+    if (spanA !== spanB) return spanB - spanA;
+    if (a.block.isHoliday !== b.block.isHoliday) return a.block.isHoliday ? -1 : 1;
+    return a.block.startMin - b.block.startMin;
+  });
+
+  const trackEnds: number[] = [];
+  const items: VisibleSpanItem[] = [];
+  for (const item of mapped) {
+    let assigned = -1;
+    for (let t = 0; t < trackEnds.length; t++) {
+      if (trackEnds[t] < item.startCol) {
+        assigned = t;
+        trackEnds[t] = item.endCol;
+        break;
+      }
+    }
+    if (assigned === -1) {
+      assigned = trackEnds.length;
+      trackEnds.push(item.endCol);
+    }
+    items.push({ ...item, track: assigned });
+  }
+  return { items, trackCount: trackEnds.length };
+}
+
 function computeSingleDayOverlaps(
   blocks: WorkBlock[],
-  visibleStart: string,
-  visibleEnd: string
+  daySet: Set<string>
 ): Map<string, OverlapSlot> {
   const result = new Map<string, OverlapSlot>();
-  // Only split columns for single-day blocks that don't span multiple columns
   const byDay = new Map<string, WorkBlock[]>();
   for (const b of blocks) {
-    if (b.startDate === b.endDate && b.startDate >= visibleStart && b.startDate <= visibleEnd) {
+    if (b.startDate === b.endDate && daySet.has(b.startDate)) {
       const list = byDay.get(b.startDate) ?? [];
       list.push(b);
       byDay.set(b.startDate, list);
@@ -79,7 +167,6 @@ function computeSingleDayOverlaps(
     const sorted = [...dayBlocks].sort((a, b) =>
       a.startMin !== b.startMin ? a.startMin - b.startMin : b.endMin - a.endMin
     );
-    // Group into connected overlapping clusters
     let cluster: WorkBlock[] = [];
     let clusterEnd = -1;
 
@@ -130,10 +217,16 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
   typesMap,
   activeType,
   selectedBlockId,
+  timeFormat,
+  primaryTimeZone,
+  secondaryTimeZone,
+  secondaryTimeZoneLabel,
   onSelectBlock,
+  onInspectBlock,
   onEditBlock,
-  onUpdateBlock,
+  onMoveOrResizeBlock,
   onCreateBlock,
+  onToggleTaskCompleted,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -149,12 +242,16 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
   const rangeStart = days[0];
   const rangeEnd = days[days.length - 1];
   const dayCount = days.length;
+  const daySet = useMemo(() => new Set(days), [days]);
+
+  const showDualTz = Boolean(secondaryTimeZone && granularity !== 'period');
 
   // Vertical scale depending on granularity
   const pxPerMin = granularity === 'period' ? 0.5 : granularity === 'hour' ? 1.0 : 3.0;
   const totalHeight = 1440 * pxPerMin;
   const snapStep = granularity === 'minute' ? minuteSnap : granularity === 'hour' ? 30 : 60;
-  const minDuration = granularity === 'minute' ? Math.max(5, minuteSnap) : granularity === 'hour' ? 30 : 120;
+  const minDuration =
+    granularity === 'minute' ? Math.max(5, minuteSnap) : granularity === 'hour' ? 30 : 120;
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -184,7 +281,6 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
     [blocks, rangeStart, rangeEnd]
   );
 
-  // Merge active draft into rendered blocks for zero-lag preview
   const renderedAllDay = useMemo(() => {
     if (!allDayDraft || !allDayDraft.moved) return allDayBlocks;
     if (allDayDraft.mode === 'create') {
@@ -210,8 +306,8 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
   }, [allDayBlocks, allDayDraft, activeType]);
 
   const allDayLayout = useMemo(
-    () => layoutSpanningTracks(renderedAllDay, rangeStart, rangeEnd),
-    [renderedAllDay, rangeStart, rangeEnd]
+    () => layoutAllDayForDays(renderedAllDay, days),
+    [renderedAllDay, days]
   );
 
   const renderedTimed = useMemo(() => {
@@ -245,8 +341,8 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
   }, [timedBlocks, timedDraft, activeType]);
 
   const singleDayOverlaps = useMemo(
-    () => computeSingleDayOverlaps(renderedTimed, rangeStart, rangeEnd),
-    [renderedTimed, rangeStart, rangeEnd]
+    () => computeSingleDayOverlaps(renderedTimed, daySet),
+    [renderedTimed, daySet]
   );
 
   const snapTime = (rawMin: number, mode: 'nearest' | 'start' | 'end' = 'nearest'): number => {
@@ -271,8 +367,16 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
     edge?: ResizeEdge
   ) => {
     if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('.inline-task-btn')) return;
     e.stopPropagation();
     e.preventDefault();
+
+    if (block.isHoliday) {
+      onSelectBlock(block.id);
+      onInspectBlock(block, { x: e.clientX, y: e.clientY });
+      return;
+    }
+
     const gridEl = gridRef.current;
     if (!gridEl) return;
 
@@ -317,7 +421,6 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
         nextEndDate = addDays(orig.endDate, deltaDays);
 
         if (granularity === 'period') {
-          // Shift by period boundaries cleanly
           const targetStart = snapToNearestPeriodBoundary(orig.startMin + deltaMinRaw);
           const origPeriodIdxStart = PERIOD_BOUNDARIES.indexOf(
             snapToNearestPeriodBoundary(orig.startMin)
@@ -341,11 +444,13 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
           }
         } else {
           const snappedDelta = Math.round(deltaMinRaw / snapStep) * snapStep;
-          nextStartMin = Math.max(0, Math.min(1440 - origDuration, orig.startMin + snappedDelta));
+          nextStartMin = Math.max(
+            0,
+            Math.min(1440 - origDuration, orig.startMin + snappedDelta)
+          );
           nextEndMin = nextStartMin + origDuration;
         }
       } else if (edge) {
-        // 8-way window-like resize!
         const hasN = edge.includes('n');
         const hasS = edge.includes('s');
         const hasW = edge.includes('w');
@@ -394,19 +499,19 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
       setTimedDraft(latestDraft);
     };
 
-    const handleUp = () => {
+    const handleUp = (upEv: PointerEvent) => {
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
       setTimedDraft(null);
       if (latestDraft.moved) {
-        onUpdateBlock(block.id, {
+        onMoveOrResizeBlock(block, {
           startDate: latestDraft.startDate,
           endDate: latestDraft.endDate,
           startMin: latestDraft.startMin,
           endMin: latestDraft.endMin,
         });
       } else {
-        onEditBlock(block);
+        onInspectBlock(block, { x: upEv.clientX, y: upEv.clientY });
       }
     };
 
@@ -524,8 +629,16 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
     edge?: 'w' | 'e'
   ) => {
     if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('.inline-task-btn')) return;
     e.stopPropagation();
     e.preventDefault();
+
+    if (block.isHoliday) {
+      onSelectBlock(block.id);
+      onInspectBlock(block, { x: e.clientX, y: e.clientY });
+      return;
+    }
+
     const container = allDayRef.current;
     if (!container) return;
 
@@ -566,14 +679,17 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
       setAllDayDraft(latest);
     };
 
-    const handleUp = () => {
+    const handleUp = (upEv: PointerEvent) => {
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
       setAllDayDraft(null);
       if (latest.moved) {
-        onUpdateBlock(block.id, { startDate: latest.startDate, endDate: latest.endDate });
+        onMoveOrResizeBlock(block, {
+          startDate: latest.startDate,
+          endDate: latest.endDate,
+        });
       } else {
-        onEditBlock(block);
+        onInspectBlock(block, { x: upEv.clientX, y: upEv.clientY });
       }
     };
 
@@ -641,13 +757,32 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
 
   const allDayHeight = Math.max(36, allDayLayout.trackCount * 28 + 10);
   const hours = Array.from({ length: 24 }, (_, i) => i);
+  const primaryShort = getShortTimeZoneLabel(primaryTimeZone);
+  const secondaryShort = secondaryTimeZone
+    ? getShortTimeZoneLabel(secondaryTimeZone, secondaryTimeZoneLabel)
+    : '';
 
   return (
-    <div className={`timeline-view gran-${granularity}`}>
+    <div className={`timeline-view gran-${granularity} ${showDualTz ? 'has-dual-tz' : ''}`}>
       {/* Sticky Day Column Headers */}
       <div className="timeline-header">
-        <div className="timeline-gutter-header">
-          {granularity === 'period' ? '時段' : granularity === 'hour' ? '小時' : '分鐘'}
+        <div className={`timeline-gutter-header ${showDualTz ? 'dual-tz-header' : ''}`}>
+          {showDualTz ? (
+            <>
+              <span className="tz-col-label" title={secondaryTimeZone ?? ''}>
+                {secondaryShort}
+              </span>
+              <span className="tz-col-label primary" title={primaryTimeZone}>
+                {primaryShort}
+              </span>
+            </>
+          ) : granularity === 'period' ? (
+            '時段'
+          ) : granularity === 'hour' ? (
+            '小時'
+          ) : (
+            '分鐘'
+          )}
         </div>
         <div
           className="timeline-day-headers"
@@ -676,7 +811,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
 
       {/* All-Day / Multi-day Coarse Strip */}
       <div className="timeline-allday-row">
-        <div className="timeline-gutter-allday">全天</div>
+        <div className={`timeline-gutter-allday ${showDualTz ? 'dual-tz-gutter' : ''}`}>全天</div>
         <div
           ref={allDayRef}
           className="timeline-allday-canvas"
@@ -693,46 +828,65 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
           </div>
 
           {allDayLayout.items.map((item) => {
-            const type = typesMap.get(item.block.typeId) ?? activeType;
-            const isDraft = item.block.id === '__draft__';
-            const isSelected = item.block.id === selectedBlockId;
+            const blk = item.block;
+            const type = typesMap.get(blk.typeId) ?? activeType;
+            const color = blk.colorOverride ?? type.color;
+            const isDraft = blk.id === '__draft__';
+            const isSelected = blk.id === selectedBlockId;
             const leftPct = (item.startCol / dayCount) * 100;
             const widthPct = ((item.endCol - item.startCol + 1) / dayCount) * 100;
-            const textColor = getContrastTextColor(type.color);
+            const textColor = getContrastTextColor(color);
 
             return (
               <div
-                key={item.block.id}
+                key={blk.id}
                 className={`allday-bar ${isDraft ? 'is-draft' : ''} ${
                   isSelected ? 'is-selected' : ''
-                }`}
+                } ${blk.completed ? 'is-completed-block' : ''} ${
+                  blk.eventType === 'outOfOffice' ? 'is-ooo-block' : ''
+                } ${blk.isHoliday ? 'is-holiday-bar' : ''}`}
                 style={{
                   left: `calc(${leftPct}% + 3px)`,
                   width: `calc(${widthPct}% - 6px)`,
                   top: `${item.track * 28 + 5}px`,
-                  backgroundColor: rgbaToCss(type.color, 0.9),
-                  borderColor: rgbToCss(type.color),
+                  backgroundColor: rgbaToCss(color, blk.isHoliday ? 0.82 : 0.9),
+                  borderColor: rgbToCss(color),
                   color: textColor,
                 }}
-                onPointerDown={(e) =>
-                  !isDraft && startAllDayInteraction(e, item.block, 'move')
-                }
+                onPointerDown={(e) => !isDraft && startAllDayInteraction(e, blk, 'move')}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  if (!isDraft && !blk.isHoliday) onEditBlock(blk);
+                }}
               >
-                {!item.clippedLeft && !isDraft && (
+                {!item.clippedLeft && !isDraft && !blk.isHoliday && (
                   <div
                     className="bar-handle bar-handle-w"
-                    onPointerDown={(e) =>
-                      startAllDayInteraction(e, item.block, 'resize', 'w')
-                    }
+                    onPointerDown={(e) => startAllDayInteraction(e, blk, 'resize', 'w')}
                   />
                 )}
-                <span className="allday-bar-title">{item.block.title}</span>
-                {!item.clippedRight && !isDraft && (
+                <span className="allday-bar-title">
+                  {blk.eventType === 'task' && (
+                    <button
+                      type="button"
+                      className="inline-task-btn on-colored-bar"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleTaskCompleted(blk);
+                      }}
+                    >
+                      {blk.completed ? <CheckCircle2 size={12} /> : <Circle size={12} />}
+                    </button>
+                  )}
+                  {blk.eventType === 'workingLocation' && <Home size={11} className="inline-ev-ico" />}
+                  {blk.eventType === 'outOfOffice' && <Plane size={11} className="inline-ev-ico" />}
+                  {blk.recurrence && <Repeat size={10} className="inline-ev-ico" />}
+                  <span className={blk.completed ? 'is-completed-text' : ''}>{blk.title}</span>
+                </span>
+                {!item.clippedRight && !isDraft && !blk.isHoliday && (
                   <div
                     className="bar-handle bar-handle-e"
-                    onPointerDown={(e) =>
-                      startAllDayInteraction(e, item.block, 'resize', 'e')
-                    }
+                    onPointerDown={(e) => startAllDayInteraction(e, blk, 'resize', 'e')}
                   />
                 )}
               </div>
@@ -744,8 +898,11 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
       {/* Main Scrollable 2D Time Grid */}
       <div className="timeline-scroll" ref={scrollRef}>
         <div className="timeline-body" style={{ height: `${totalHeight}px` }}>
-          {/* Left Time Axis Gutter */}
-          <div className="timeline-gutter" style={{ height: `${totalHeight}px` }}>
+          {/* Left Time Axis Gutter (single or dual timezone) */}
+          <div
+            className={`timeline-gutter ${showDualTz ? 'dual-tz-gutter' : ''}`}
+            style={{ height: `${totalHeight}px` }}
+          >
             {granularity === 'period'
               ? PERIOD_SLOTS.map((slot) => (
                   <div
@@ -758,20 +915,40 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                   >
                     <span className="period-band-name">{slot.label}</span>
                     <span className="period-band-range">
-                      {formatTime(slot.startMin)}–{formatTime(slot.endMin)}
+                      {formatTimeDisplay(slot.startMin, timeFormat)}–
+                      {formatTimeDisplay(slot.endMin, timeFormat)}
                     </span>
                   </div>
                 ))
               : hours.map((h) => (
                   <div
                     key={h}
-                    className="gutter-hour-cell"
+                    className={`gutter-hour-cell ${showDualTz ? 'dual-tz-cell' : ''}`}
                     style={{
                       top: `${h * 60 * pxPerMin}px`,
                       height: `${60 * pxPerMin}px`,
                     }}
                   >
-                    <span className="gutter-hour-label">{formatTime(h * 60)}</span>
+                    {showDualTz && secondaryTimeZone ? (
+                      <div className="dual-tz-hour-labels">
+                        <span className="gutter-hour-label secondary-tz-label">
+                          {formatHourInSecondaryTimeZone(
+                            days[0],
+                            h,
+                            primaryTimeZone,
+                            secondaryTimeZone,
+                            timeFormat
+                          )}
+                        </span>
+                        <span className="gutter-hour-label">
+                          {formatTimeDisplay(h * 60, timeFormat)}
+                        </span>
+                      </div>
+                    ) : (
+                      <span className="gutter-hour-label">
+                        {formatTimeDisplay(h * 60, timeFormat)}
+                      </span>
+                    )}
                     {granularity === 'minute' && (
                       <>
                         <span className="gutter-sub-label" style={{ top: '25%' }}>
@@ -864,22 +1041,20 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
 
             {/* 2D Resizable Work Blocks */}
             {renderedTimed.map((block) => {
+              const span = getVisibleColSpan(block, days);
+              if (!span) return null;
+
               const type = typesMap.get(block.typeId) ?? activeType;
+              const color = block.colorOverride ?? type.color;
               const isDraft = block.id === '__draft__';
               const isBeingModified =
                 isDraft || (timedDraft?.moved && timedDraft.blockId === block.id);
               const isSelected = block.id === selectedBlockId;
 
-              const clippedLeft = block.startDate < rangeStart;
-              const clippedRight = block.endDate > rangeEnd;
-              const startCol = Math.max(0, diffDays(rangeStart, block.startDate));
-              const endCol = Math.min(dayCount - 1, diffDays(rangeStart, block.endDate));
-              const colSpan = endCol - startCol + 1;
-
-              let leftPct = (startCol / dayCount) * 100;
+              const colSpan = span.endCol - span.startCol + 1;
+              let leftPct = (span.startCol / dayCount) * 100;
               let widthPct = (colSpan / dayCount) * 100;
 
-              // Side-by-side split only for overlapping single-day blocks
               if (block.startDate === block.endDate) {
                 const slot = singleDayOverlaps.get(block.id);
                 if (slot && slot.colCount > 1) {
@@ -891,24 +1066,32 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
 
               const topPx = block.startMin * pxPerMin;
               const heightPx = Math.max(22, (block.endMin - block.startMin) * pxPerMin);
-              const textColor = getContrastTextColor(type.color);
+              const textColor = getContrastTextColor(color);
               const isCompact = heightPx < 44;
               const isMultiDay = block.startDate !== block.endDate;
 
               const timeLabel =
                 granularity === 'period'
-                  ? `${getPeriodSpanLabel(block.startMin, block.endMin)} (${formatTime(
-                      block.startMin
-                    )}–${formatTime(block.endMin)})`
-                  : `${formatTime(block.startMin)}–${formatTime(block.endMin)}`;
+                  ? `${getPeriodSpanLabel(block.startMin, block.endMin)} (${formatTimeDisplay(
+                      block.startMin,
+                      timeFormat
+                    )}–${formatTimeDisplay(block.endMin, timeFormat)})`
+                  : `${formatTimeDisplay(block.startMin, timeFormat)}–${formatTimeDisplay(
+                      block.endMin,
+                      timeFormat
+                    )}`;
 
               const hudLabel = isMultiDay
                 ? `${formatDateShort(block.startDate)}–${formatDateShort(
                     block.endDate
-                  )} · ${formatTime(block.startMin)}–${formatTime(block.endMin)}`
-                : `${formatDateShort(block.startDate)} · ${formatTime(
-                    block.startMin
-                  )}–${formatTime(block.endMin)}`;
+                  )} · ${formatTimeDisplay(block.startMin, timeFormat)}–${formatTimeDisplay(
+                    block.endMin,
+                    timeFormat
+                  )}`
+                : `${formatDateShort(block.startDate)} · ${formatTimeDisplay(
+                    block.startMin,
+                    timeFormat
+                  )}–${formatTimeDisplay(block.endMin, timeFormat)}`;
 
               return (
                 <div
@@ -917,32 +1100,61 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                     isBeingModified ? 'is-active-drag' : ''
                   } ${isSelected ? 'is-selected' : ''} ${
                     isMultiDay ? 'is-multiday-window' : ''
-                  } ${isCompact ? 'is-compact' : ''}`}
+                  } ${isCompact ? 'is-compact' : ''} ${
+                    block.completed ? 'is-completed-block' : ''
+                  } ${block.eventType === 'outOfOffice' ? 'is-ooo-block' : ''} ${
+                    block.eventType === 'focusTime' ? 'is-focus-block' : ''
+                  }`}
                   style={{
                     left: `calc(${leftPct}% + 3px)`,
                     width: `calc(${widthPct}% - 6px)`,
                     top: `${topPx + 1}px`,
                     height: `${Math.max(20, heightPx - 2)}px`,
-                    backgroundColor: rgbaToCss(type.color, isBeingModified ? 0.95 : 0.86),
-                    borderColor: rgbToCss(type.color),
+                    backgroundColor: rgbaToCss(color, isBeingModified ? 0.95 : 0.87),
+                    borderColor: rgbToCss(color),
                     color: textColor,
                   }}
-                  onPointerDown={(e) =>
-                    !isDraft && startTimedInteraction(e, block, 'move')
-                  }
+                  onPointerDown={(e) => !isDraft && startTimedInteraction(e, block, 'move')}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (!isDraft && !block.isHoliday) onEditBlock(block);
+                  }}
                 >
-                  {/* Floating live HUD while dragging or resizing */}
-                  {isBeingModified && (
-                    <div className="block-drag-hud">{hudLabel}</div>
-                  )}
+                  {isBeingModified && <div className="block-drag-hud">{hudLabel}</div>}
 
                   {/* Block Content */}
                   <div className="block-content">
                     <div className="block-header-line">
-                      <span className="block-title">{block.title}</span>
-                      {!isCompact && (
-                        <span className="block-type-pill">{type.name}</span>
-                      )}
+                      <span className="block-title-inline">
+                        {block.eventType === 'task' && (
+                          <button
+                            type="button"
+                            className="inline-task-btn on-colored-bar"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleTaskCompleted(block);
+                            }}
+                            title={block.completed ? '標記未完成' : '標記已完成'}
+                          >
+                            {block.completed ? (
+                              <CheckCircle2 size={13} />
+                            ) : (
+                              <Circle size={13} />
+                            )}
+                          </button>
+                        )}
+                        {block.eventType === 'focusTime' && (
+                          <Headphones size={12} className="inline-ev-ico" />
+                        )}
+                        {block.eventType === 'outOfOffice' && (
+                          <Plane size={12} className="inline-ev-ico" />
+                        )}
+                        {block.recurrence && <Repeat size={11} className="inline-ev-ico" />}
+                        <span className={`block-title ${block.completed ? 'is-completed-text' : ''}`}>
+                          {block.title}
+                        </span>
+                      </span>
+                      {!isCompact && <span className="block-type-pill">{type.name}</span>}
                     </div>
                     {!isCompact && (
                       <div className="block-time-line">
@@ -954,13 +1166,19 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                         )}
                       </div>
                     )}
-                    {!isCompact && heightPx >= 76 && block.notes && (
+                    {!isCompact && heightPx >= 64 && block.location && (
+                      <div className="block-loc-preview">
+                        <MapPin size={10} />
+                        <span>{block.location}</span>
+                      </div>
+                    )}
+                    {!isCompact && heightPx >= 86 && block.notes && (
                       <div className="block-notes-preview">{block.notes}</div>
                     )}
                   </div>
 
                   {/* 8-Way Window Resize Handles */}
-                  {!isDraft && (
+                  {!isDraft && !block.isHoliday && (
                     <>
                       <div
                         className="resize-handle handle-n"
@@ -976,7 +1194,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                           startTimedInteraction(e, block, 'resize', 's')
                         }
                       />
-                      {!clippedLeft && (
+                      {!span.clippedLeft && (
                         <div
                           className="resize-handle handle-w"
                           title="向左拉寬覆蓋前幾天"
@@ -985,7 +1203,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                           }
                         />
                       )}
-                      {!clippedRight && (
+                      {!span.clippedRight && (
                         <div
                           className="resize-handle handle-e"
                           title="向右拉寬覆蓋後幾天"
@@ -994,7 +1212,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                           }
                         />
                       )}
-                      {!clippedLeft && (
+                      {!span.clippedLeft && (
                         <div
                           className="resize-handle handle-nw"
                           onPointerDown={(e) =>
@@ -1002,7 +1220,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                           }
                         />
                       )}
-                      {!clippedRight && (
+                      {!span.clippedRight && (
                         <div
                           className="resize-handle handle-ne"
                           onPointerDown={(e) =>
@@ -1010,7 +1228,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                           }
                         />
                       )}
-                      {!clippedLeft && (
+                      {!span.clippedLeft && (
                         <div
                           className="resize-handle handle-sw"
                           onPointerDown={(e) =>
@@ -1018,7 +1236,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                           }
                         />
                       )}
-                      {!clippedRight && (
+                      {!span.clippedRight && (
                         <div
                           className="resize-handle handle-se"
                           onPointerDown={(e) =>

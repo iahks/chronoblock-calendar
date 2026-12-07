@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { Repeat } from 'lucide-react';
 import { Granularity, WorkBlock, WorkType } from '../types';
 import { getContrastTextColor, rgbaToCss, rgbToCss } from '../utils/colors';
 import {
@@ -20,8 +21,12 @@ interface YearViewProps {
   activeType: WorkType;
   selectedBlockId: string | null;
   onSelectBlock: (id: string | null) => void;
+  onInspectBlock: (block: WorkBlock, pos: { x: number; y: number }) => void;
   onEditBlock: (block: WorkBlock) => void;
-  onUpdateBlock: (id: string, patch: Partial<Omit<WorkBlock, 'id'>>) => void;
+  onMoveOrResizeBlock: (
+    block: WorkBlock,
+    patch: Partial<Omit<WorkBlock, 'id'>>
+  ) => void;
   onCreateBlock: (block: Omit<WorkBlock, 'id'>) => WorkBlock;
   onZoomToDate: (dateKey: string, targetGranularity: Granularity) => void;
 }
@@ -45,8 +50,9 @@ export const YearView: React.FC<YearViewProps> = ({
   activeType,
   selectedBlockId,
   onSelectBlock,
+  onInspectBlock,
   onEditBlock,
-  onUpdateBlock,
+  onMoveOrResizeBlock,
   onCreateBlock,
   onZoomToDate,
 }) => {
@@ -132,6 +138,12 @@ export const YearView: React.FC<YearViewProps> = ({
     e.stopPropagation();
     e.preventDefault();
 
+    if (block.isHoliday) {
+      onSelectBlock(block.id);
+      onInspectBlock(block, { x: e.clientX, y: e.clientY });
+      return;
+    }
+
     const anchorDate = clientToDateKey(e.clientX, e.clientY);
     const startX = e.clientX;
     const startY = e.clientY;
@@ -167,14 +179,17 @@ export const YearView: React.FC<YearViewProps> = ({
       setDraft(latest);
     };
 
-    const handleUp = () => {
+    const handleUp = (upEv: PointerEvent) => {
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
       setDraft(null);
       if (latest.moved) {
-        onUpdateBlock(block.id, { startDate: latest.startDate, endDate: latest.endDate });
+        onMoveOrResizeBlock(block, {
+          startDate: latest.startDate,
+          endDate: latest.endDate,
+        });
       } else {
-        onEditBlock(block);
+        onInspectBlock(block, { x: upEv.clientX, y: upEv.clientY });
       }
     };
 
@@ -249,19 +264,11 @@ export const YearView: React.FC<YearViewProps> = ({
       </div>
 
       {/* 12 Month Rows */}
-      <div
-        ref={matrixRef}
-        className="year-matrix-scroll"
-        onPointerDown={handleMatrixDown}
-      >
+      <div ref={matrixRef} className="year-matrix-scroll" onPointerDown={handleMatrixDown}>
         {monthLayouts.map(({ mIdx, daysInMonth, layout }) => {
           const rowHeight = Math.max(54, layout.trackCount * 20 + 18);
           return (
-            <div
-              key={mIdx}
-              className="year-month-row"
-              style={{ minHeight: `${rowHeight}px` }}
-            >
+            <div key={mIdx} className="year-month-row" style={{ minHeight: `${rowHeight}px` }}>
               <button
                 type="button"
                 className="year-month-label-btn"
@@ -269,7 +276,9 @@ export const YearView: React.FC<YearViewProps> = ({
                 onClick={() => onZoomToDate(`${year}-${pad2(mIdx + 1)}-01`, 'month')}
               >
                 <span className="ym-name">{MONTHS_ZH[mIdx]}</span>
-                <span className="ym-count">{layout.items.length > 0 ? `${layout.items.length} 項` : ''}</span>
+                <span className="ym-count">
+                  {layout.items.length > 0 ? `${layout.items.length} 項` : ''}
+                </span>
               </button>
 
               <div className="year-month-cells-area">
@@ -301,26 +310,29 @@ export const YearView: React.FC<YearViewProps> = ({
                   {layout.items.map((item) => {
                     const block = item.block;
                     const type = typesMap.get(block.typeId) ?? activeType;
+                    const color = block.colorOverride ?? type.color;
                     const isDraft = block.id === '__draft__';
                     const isActiveDrag = isDraft || (draft?.moved && draft.blockId === block.id);
                     const isSelected = block.id === selectedBlockId;
 
                     const leftPct = (item.startCol / 31) * 100;
                     const widthPct = ((item.endCol - item.startCol + 1) / 31) * 100;
-                    const textColor = getContrastTextColor(type.color);
+                    const textColor = getContrastTextColor(color);
 
                     return (
                       <div
                         key={`${block.id}-${mIdx}`}
                         className={`year-bar ${isDraft ? 'is-draft' : ''} ${
                           isActiveDrag ? 'is-active-drag' : ''
-                        } ${isSelected ? 'is-selected' : ''}`}
+                        } ${isSelected ? 'is-selected' : ''} ${
+                          block.completed ? 'is-completed-block' : ''
+                        } ${block.isHoliday ? 'is-holiday-bar' : ''}`}
                         style={{
                           left: `calc(${leftPct}% + 1px)`,
                           width: `calc(${widthPct}% - 2px)`,
                           top: `${item.track * 20 + 6}px`,
-                          backgroundColor: rgbaToCss(type.color, isActiveDrag ? 0.96 : 0.88),
-                          borderColor: rgbToCss(type.color),
+                          backgroundColor: rgbaToCss(color, isActiveDrag ? 0.96 : 0.88),
+                          borderColor: rgbToCss(color),
                           color: textColor,
                         }}
                         title={`${block.title} (${formatDateShort(block.startDate)}–${formatDateShort(
@@ -329,8 +341,12 @@ export const YearView: React.FC<YearViewProps> = ({
                         onPointerDown={(e) =>
                           !isDraft && startBlockInteraction(e, block, 'move')
                         }
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          if (!isDraft && !block.isHoliday) onEditBlock(block);
+                        }}
                       >
-                        {!item.clippedLeft && !isDraft && (
+                        {!item.clippedLeft && !isDraft && !block.isHoliday && (
                           <div
                             className="bar-handle bar-handle-w"
                             onPointerDown={(e) =>
@@ -338,8 +354,11 @@ export const YearView: React.FC<YearViewProps> = ({
                             }
                           />
                         )}
-                        <span className="year-bar-title">{block.title}</span>
-                        {!item.clippedRight && !isDraft && (
+                        <span className="year-bar-title">
+                          {block.recurrence && <Repeat size={9} className="inline-ev-ico" />}
+                          {block.title}
+                        </span>
+                        {!item.clippedRight && !isDraft && !block.isHoliday && (
                           <div
                             className="bar-handle bar-handle-e"
                             onPointerDown={(e) =>

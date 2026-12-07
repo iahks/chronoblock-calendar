@@ -3,6 +3,7 @@ import {
   BarChart3,
   Calendar as CalendarIcon,
   CalendarArrowDown,
+  CalendarArrowUp,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -11,18 +12,19 @@ import {
   Redo2,
   RotateCcw,
   Search,
+  Settings,
   Sun,
   Undo2,
   Upload,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { Granularity, GRANULARITY_META } from '../types';
+import { DaySpanOption, Granularity, GRANULARITY_META } from '../types';
 
 interface TopToolbarProps {
   granularity: Granularity;
   heading: string;
-  daySpan: 1 | 3 | 7;
+  daySpan: DaySpanOption;
   minuteSnap: 1 | 5 | 15;
   canUndo: boolean;
   canRedo: boolean;
@@ -30,7 +32,7 @@ interface TopToolbarProps {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   onGranularityChange: (g: Granularity) => void;
-  onDaySpanChange: (span: 1 | 3 | 7) => void;
+  onDaySpanChange: (span: DaySpanOption) => void;
   onMinuteSnapChange: (snap: 1 | 5 | 15) => void;
   onPrev: () => void;
   onNext: () => void;
@@ -39,12 +41,16 @@ interface TopToolbarProps {
   onRedo: () => void;
   onOpenSearch: () => void;
   onOpenAnalytics: () => void;
+  onOpenSettings: () => void;
   onExport: () => void;
   onExportIcs: () => void;
-  onImport: (jsonText: string) => void;
+  onImportJson: (jsonText: string) => void;
+  onImportIcs: (icsText: string) => void;
   onResetDefaults: () => void;
   onToggleTheme: () => void;
 }
+
+const ZOOM_SCALE_ORDER: Granularity[] = ['year', 'month', 'day', 'period', 'hour', 'minute'];
 
 export const TopToolbar: React.FC<TopToolbarProps> = ({
   granularity,
@@ -66,28 +72,48 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onRedo,
   onOpenSearch,
   onOpenAnalytics,
+  onOpenSettings,
   onExport,
   onExportIcs,
-  onImport,
+  onImportJson,
+  onImportIcs,
   onResetDefaults,
   onToggleTheme,
 }) => {
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const jsonInputRef = useRef<HTMLInputElement>(null);
+  const icsInputRef = useRef<HTMLInputElement>(null);
 
-  const currentIdx = GRANULARITY_META.findIndex((m) => m.id === granularity);
-  const canZoomOut = currentIdx > 0;
-  const canZoomIn = currentIdx < GRANULARITY_META.length - 1;
+  const zoomIdx = ZOOM_SCALE_ORDER.indexOf(granularity);
+  const canZoomOut = zoomIdx > 0;
+  const canZoomIn = zoomIdx >= 0 && zoomIdx < ZOOM_SCALE_ORDER.length - 1;
 
   const isTimelineView =
     granularity === 'period' || granularity === 'hour' || granularity === 'minute';
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleJsonFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        onImport(reader.result);
+        if (file.name.toLowerCase().endsWith('.ics')) {
+          onImportIcs(reader.result);
+        } else {
+          onImportJson(reader.result);
+        }
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleIcsFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onImportIcs(reader.result);
       }
     };
     reader.readAsText(file);
@@ -115,14 +141,24 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         </div>
 
         <div className="nav-controls">
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onToday}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onToday} title="回到今天 (T)">
             今天
           </button>
           <div className="nav-arrows">
-            <button type="button" className="icon-btn icon-btn-sm" onClick={onPrev} title="上一個區間">
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              onClick={onPrev}
+              title="上一個區間 (K)"
+            >
               <ChevronLeft size={17} />
             </button>
-            <button type="button" className="icon-btn icon-btn-sm" onClick={onNext} title="下一個區間">
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              onClick={onNext}
+              title="下一個區間 (J)"
+            >
               <ChevronRight size={17} />
             </button>
           </div>
@@ -130,19 +166,19 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         </div>
       </div>
 
-      {/* Center: 6-level Granularity Switcher */}
+      {/* Center: Multi-Granularity + Agenda Switcher */}
       <div className="toolbar-center">
         <button
           type="button"
           className="icon-btn icon-btn-sm"
           disabled={!canZoomOut}
-          onClick={() => canZoomOut && onGranularityChange(GRANULARITY_META[currentIdx - 1].id)}
+          onClick={() => canZoomOut && onGranularityChange(ZOOM_SCALE_ORDER[zoomIdx - 1])}
           title="拉遠（較粗時段）"
         >
           <ZoomOut size={16} />
         </button>
 
-        <div className="granularity-tabs" role="tablist" aria-label="時段粗細度">
+        <div className="granularity-tabs" role="tablist" aria-label="時段粗細度與視圖">
           {GRANULARITY_META.map((item) => (
             <button
               key={item.id}
@@ -162,18 +198,18 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           type="button"
           className="icon-btn icon-btn-sm"
           disabled={!canZoomIn}
-          onClick={() => canZoomIn && onGranularityChange(GRANULARITY_META[currentIdx + 1].id)}
+          onClick={() => canZoomIn && onGranularityChange(ZOOM_SCALE_ORDER[zoomIdx + 1])}
           title="拉近（較細時段）"
         >
           <ZoomIn size={16} />
         </button>
       </div>
 
-      {/* Right: Contextual controls + Undo/Redo + Data + Theme */}
+      {/* Right: Contextual controls + Undo/Redo + ICS/JSON + Settings + Theme */}
       <div className="toolbar-right">
         {isTimelineView && (
           <div className="pill-group" title="顯示天數（多天模式可左右拉寬跨日）">
-            {([1, 3, 7] as const).map((span) => (
+            {([1, 3, 4, 7] as const).map((span) => (
               <button
                 key={span}
                 type="button"
@@ -208,7 +244,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             type="button"
             className="icon-btn icon-btn-sm"
             onClick={onOpenSearch}
-            title="快速搜尋 Work Block (Ctrl+K)"
+            title="快速搜尋活動 (Ctrl+K 或 /)"
           >
             <Search size={16} />
           </button>
@@ -219,6 +255,14 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             title="工時與分類統計分析"
           >
             <BarChart3 size={16} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            onClick={onOpenSettings}
+            title="行事曆設定（時區 / 起始日 / 週末 / 通知 / 快捷鍵）"
+          >
+            <Settings size={16} />
           </button>
         </div>
 
@@ -251,8 +295,23 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           <button
             type="button"
             className="icon-btn icon-btn-sm"
+            onClick={() => icsInputRef.current?.click()}
+            title="匯入 Google Calendar / iCalendar (.ics)"
+          >
+            <CalendarArrowUp size={16} />
+          </button>
+          <input
+            ref={icsInputRef}
+            type="file"
+            accept="text/calendar,.ics"
+            style={{ display: 'none' }}
+            onChange={handleIcsFileChange}
+          />
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
             onClick={onExportIcs}
-            title="匯出 iCalendar (.ics)"
+            title="匯出 Google Calendar / iCalendar (.ics)"
           >
             <CalendarArrowDown size={16} />
           </button>
@@ -260,24 +319,24 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             type="button"
             className="icon-btn icon-btn-sm"
             onClick={onExport}
-            title="匯出 JSON 備份"
+            title="匯出 JSON 完整備份"
           >
             <Download size={16} />
           </button>
           <button
             type="button"
             className="icon-btn icon-btn-sm"
-            onClick={() => fileInputRef.current?.click()}
-            title="匯入 JSON 備份"
+            onClick={() => jsonInputRef.current?.click()}
+            title="匯入 JSON 備份（也支援 .ics）"
           >
             <Upload size={16} />
           </button>
           <input
-            ref={fileInputRef}
+            ref={jsonInputRef}
             type="file"
-            accept="application/json,.json"
+            accept="application/json,.json,.ics,text/calendar"
             style={{ display: 'none' }}
-            onChange={handleFileChange}
+            onChange={handleJsonFileChange}
           />
           <button
             type="button"

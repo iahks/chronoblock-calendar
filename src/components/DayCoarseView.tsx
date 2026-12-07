@@ -1,11 +1,12 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { CheckCircle2, Circle, Repeat } from 'lucide-react';
 import { Granularity, WorkBlock, WorkType } from '../types';
 import { getContrastTextColor, rgbaToCss, rgbToCss } from '../utils/colors';
 import {
   addDays,
   diffDays,
   formatDateShort,
-  formatTime,
+  formatTimeDisplay,
   getTodayKey,
   layoutSpanningTracks,
   parseDateKey,
@@ -18,10 +19,16 @@ interface DayCoarseViewProps {
   typesMap: Map<string, WorkType>;
   activeType: WorkType;
   selectedBlockId: string | null;
+  timeFormat: '24h' | '12h';
   onSelectBlock: (id: string | null) => void;
+  onInspectBlock: (block: WorkBlock, pos: { x: number; y: number }) => void;
   onEditBlock: (block: WorkBlock) => void;
-  onUpdateBlock: (id: string, patch: Partial<Omit<WorkBlock, 'id'>>) => void;
+  onMoveOrResizeBlock: (
+    block: WorkBlock,
+    patch: Partial<Omit<WorkBlock, 'id'>>
+  ) => void;
   onCreateBlock: (block: Omit<WorkBlock, 'id'>) => WorkBlock;
+  onToggleTaskCompleted: (block: WorkBlock) => void;
   onZoomToDate: (dateKey: string, targetGranularity: Granularity) => void;
 }
 
@@ -40,10 +47,13 @@ export const DayCoarseView: React.FC<DayCoarseViewProps> = ({
   typesMap,
   activeType,
   selectedBlockId,
+  timeFormat,
   onSelectBlock,
+  onInspectBlock,
   onEditBlock,
-  onUpdateBlock,
+  onMoveOrResizeBlock,
   onCreateBlock,
+  onToggleTaskCompleted,
   onZoomToDate,
 }) => {
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -86,7 +96,10 @@ export const DayCoarseView: React.FC<DayCoarseViewProps> = ({
     const el = canvasRef.current;
     if (!el) return 0;
     const rect = el.getBoundingClientRect();
-    return Math.max(0, Math.min(colCount - 1, Math.floor(((clientX - rect.left) / rect.width) * colCount)));
+    return Math.max(
+      0,
+      Math.min(colCount - 1, Math.floor(((clientX - rect.left) / rect.width) * colCount))
+    );
   };
 
   const startBlockInteraction = (
@@ -96,8 +109,16 @@ export const DayCoarseView: React.FC<DayCoarseViewProps> = ({
     edge?: 'w' | 'e'
   ) => {
     if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('.inline-task-btn')) return;
     e.stopPropagation();
     e.preventDefault();
+
+    if (block.isHoliday) {
+      onSelectBlock(block.id);
+      onInspectBlock(block, { x: e.clientX, y: e.clientY });
+      return;
+    }
+
     const el = canvasRef.current;
     if (!el) return;
 
@@ -138,14 +159,17 @@ export const DayCoarseView: React.FC<DayCoarseViewProps> = ({
       setDraft(latest);
     };
 
-    const handleUp = () => {
+    const handleUp = (upEv: PointerEvent) => {
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
       setDraft(null);
       if (latest.moved) {
-        onUpdateBlock(block.id, { startDate: latest.startDate, endDate: latest.endDate });
+        onMoveOrResizeBlock(block, {
+          startDate: latest.startDate,
+          endDate: latest.endDate,
+        });
       } else {
-        onEditBlock(block);
+        onInspectBlock(block, { x: upEv.clientX, y: upEv.clientY });
       }
     };
 
@@ -267,13 +291,14 @@ export const DayCoarseView: React.FC<DayCoarseViewProps> = ({
           {layout.items.map((item) => {
             const block = item.block;
             const type = typesMap.get(block.typeId) ?? activeType;
+            const color = block.colorOverride ?? type.color;
             const isDraft = block.id === '__draft__';
             const isActiveDrag = isDraft || (draft?.moved && draft.blockId === block.id);
             const isSelected = block.id === selectedBlockId;
 
             const leftPct = (item.startCol / colCount) * 100;
             const widthPct = ((item.endCol - item.startCol + 1) / colCount) * 100;
-            const textColor = getContrastTextColor(type.color);
+            const textColor = getContrastTextColor(color);
             const spanDays = diffDays(block.startDate, block.endDate) + 1;
 
             return (
@@ -281,17 +306,23 @@ export const DayCoarseView: React.FC<DayCoarseViewProps> = ({
                 key={block.id}
                 className={`day-coarse-bar ${isDraft ? 'is-draft' : ''} ${
                   isActiveDrag ? 'is-active-drag' : ''
-                } ${isSelected ? 'is-selected' : ''}`}
+                } ${isSelected ? 'is-selected' : ''} ${
+                  block.completed ? 'is-completed-block' : ''
+                } ${block.isHoliday ? 'is-holiday-bar' : ''}`}
                 style={{
                   left: `calc(${leftPct}% + 4px)`,
                   width: `calc(${widthPct}% - 8px)`,
                   top: `${item.track * trackHeight + 12}px`,
                   height: `${trackHeight - 10}px`,
-                  backgroundColor: rgbaToCss(type.color, isActiveDrag ? 0.96 : 0.88),
-                  borderColor: rgbToCss(type.color),
+                  backgroundColor: rgbaToCss(color, isActiveDrag ? 0.96 : 0.88),
+                  borderColor: rgbToCss(color),
                   color: textColor,
                 }}
                 onPointerDown={(e) => !isDraft && startBlockInteraction(e, block, 'move')}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  if (!isDraft && !block.isHoliday) onEditBlock(block);
+                }}
               >
                 {isActiveDrag && (
                   <div className="block-drag-hud">
@@ -299,7 +330,7 @@ export const DayCoarseView: React.FC<DayCoarseViewProps> = ({
                   </div>
                 )}
 
-                {!item.clippedLeft && !isDraft && (
+                {!item.clippedLeft && !isDraft && !block.isHoliday && (
                   <div
                     className="bar-handle bar-handle-w"
                     title="向左拉寬覆蓋前幾天"
@@ -309,20 +340,42 @@ export const DayCoarseView: React.FC<DayCoarseViewProps> = ({
 
                 <div className="dc-bar-content">
                   <div className="dc-bar-top">
-                    <span className="dc-bar-title">{block.title}</span>
-                    <span className="dc-bar-pill">{type.name}</span>
+                    <span className="dc-bar-title-wrap">
+                      {block.eventType === 'task' && (
+                        <button
+                          type="button"
+                          className="inline-task-btn on-colored-bar"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleTaskCompleted(block);
+                          }}
+                        >
+                          {block.completed ? <CheckCircle2 size={12} /> : <Circle size={12} />}
+                        </button>
+                      )}
+                      {block.recurrence && <Repeat size={11} className="inline-ev-ico" />}
+                      <span className={`dc-bar-title ${block.completed ? 'is-completed-text' : ''}`}>
+                        {block.title}
+                      </span>
+                    </span>
+                    <span className="dc-bar-pill">
+                      {block.isHoliday ? '假日' : type.name}
+                    </span>
                   </div>
                   <div className="dc-bar-meta">
                     <span>
                       {block.allDay
                         ? '全天'
-                        : `${formatTime(block.startMin)}–${formatTime(block.endMin)}`}
+                        : `${formatTimeDisplay(block.startMin, timeFormat)}–${formatTimeDisplay(
+                            block.endMin,
+                            timeFormat
+                          )}`}
                     </span>
                     <span>· {spanDays} 天</span>
                   </div>
                 </div>
 
-                {!item.clippedRight && !isDraft && (
+                {!item.clippedRight && !isDraft && !block.isHoliday && (
                   <div
                     className="bar-handle bar-handle-e"
                     title="向右拉寬覆蓋後幾天"
