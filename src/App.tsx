@@ -50,7 +50,8 @@ import { RecurrenceScopeModal } from './components/RecurrenceScopeModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TrashModal } from './components/TrashModal';
 
-const THEME_KEY = 'chronoblock_theme_v1';
+const THEME_KEY = 'spanslate_theme_v1';
+const LEGACY_THEME_KEY = 'chronoblock_theme_v1';
 
 function downloadFile(content: string, filename: string, mime: string) {
   const blob = new Blob([content], { type: mime });
@@ -83,7 +84,7 @@ export const App: React.FC = () => {
   const [activeTypeId, setActiveTypeId] = useState<string>(() => store.types[0]?.id ?? '');
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
-      const saved = localStorage.getItem(THEME_KEY);
+      const saved = localStorage.getItem(THEME_KEY) ?? localStorage.getItem(LEGACY_THEME_KEY);
       if (saved === 'dark' || saved === 'light') return saved;
     } catch {
       // ignore
@@ -419,7 +420,7 @@ export const App: React.FC = () => {
     return live ?? inspected.block;
   }, [inspected, expandedVisibleBlocks]);
 
-  // Global keyboard shortcuts (ChronoBlock + Google Calendar compatible)
+  // Global keyboard shortcuts (SpanSlate + Google Calendar compatible)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -557,13 +558,13 @@ export const App: React.FC = () => {
   // Import / Export / Reset
   const handleExportJson = () => {
     const json = store.exportJson();
-    downloadFile(json, `chronoblock-backup-${getTodayKey()}.json`, 'application/json');
+    downloadFile(json, `spanslate-backup-${getTodayKey()}.json`, 'application/json');
     showToast('已匯出 JSON 完整備份');
   };
 
   const handleExportIcs = () => {
     const ics = exportBlocksToIcs(store.blocks, typesMap, settings.primaryTimeZone);
-    downloadFile(ics, `chronoblock-calendar-${getTodayKey()}.ics`, 'text/calendar;charset=utf-8');
+    downloadFile(ics, `spanslate-calendar-${getTodayKey()}.ics`, 'text/calendar;charset=utf-8');
     showToast('已匯出 Google Calendar 相容 .ics 檔案');
   };
 

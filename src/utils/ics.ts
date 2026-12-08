@@ -74,7 +74,7 @@ export function exportBlocksToIcs(
   const lines: string[] = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//ChronoBlock//Google-Calendar-Compatible Multi-Granularity Calendar//ZH',
+    'PRODID:-//SpanSlate//Google-Calendar-Compatible Multi-Granularity Calendar//ZH',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
   ];
@@ -91,7 +91,7 @@ export function exportBlocksToIcs(
     const tzParam = b.timeZone || timeZone ? `;TZID=${b.timeZone || timeZone}` : '';
 
     lines.push('BEGIN:VEVENT');
-    lines.push(`UID:${b.id}@chronoblock.local`);
+    lines.push(`UID:${b.id}@spanslate.local`);
     lines.push(`DTSTAMP:${stamp}`);
     lines.push(`SUMMARY:${escapeIcsText(b.title)}`);
 
@@ -113,18 +113,18 @@ export function exportBlocksToIcs(
     if (b.visibility === 'public') lines.push('CLASS:PUBLIC');
     else if (b.visibility === 'private') lines.push('CLASS:PRIVATE');
 
-    // Extended ChronoBlock / Google Calendar metadata
+    // Extended SpanSlate / Google Calendar metadata
     if (b.eventType && b.eventType !== 'default') {
-      lines.push(`X-CHRONOBLOCK-EVENT-TYPE:${b.eventType}`);
+      lines.push(`X-SPANSLATE-EVENT-TYPE:${b.eventType}`);
     }
     if (b.completed) {
-      lines.push('X-CHRONOBLOCK-COMPLETED:TRUE');
+      lines.push('X-SPANSLATE-COMPLETED:TRUE');
     }
     if (b.workingLocation) {
-      lines.push(`X-CHRONOBLOCK-WORKLOC:${b.workingLocation}`);
+      lines.push(`X-SPANSLATE-WORKLOC:${b.workingLocation}`);
     }
     if (b.colorOverride) {
-      lines.push(`X-CHRONOBLOCK-COLOR:${rgbToHex(b.colorOverride)}`);
+      lines.push(`X-SPANSLATE-COLOR:${rgbToHex(b.colorOverride)}`);
     }
 
     if (b.allDay) {
@@ -148,7 +148,7 @@ export function exportBlocksToIcs(
         }
       }
     } else if (!b.allDay && daySpan > 1) {
-      // Multi-day timed ChronoBlock exported as daily repeating event so Google Calendar renders each day
+      // Multi-day timed SpanSlate block exported as daily repeating event so Google Calendar renders each day
       lines.push(`RRULE:FREQ=DAILY;COUNT=${daySpan}`);
     }
 
@@ -418,10 +418,15 @@ export function importBlocksFromIcs(
     const cls = getFirst('CLASS')?.value.toUpperCase();
     const status = getFirst('STATUS')?.value.toUpperCase();
 
-    const customType = getFirst('X-CHRONOBLOCK-EVENT-TYPE')?.value as EventType | undefined;
-    const customCompleted = getFirst('X-CHRONOBLOCK-COMPLETED')?.value.toUpperCase() === 'TRUE';
-    const customColorHex = getFirst('X-CHRONOBLOCK-COLOR')?.value;
-    const customWorkLoc = getFirst('X-CHRONOBLOCK-WORKLOC')?.value as
+    const customType = (getFirst('X-SPANSLATE-EVENT-TYPE')?.value ??
+      getFirst('X-CHRONOBLOCK-EVENT-TYPE')?.value) as EventType | undefined;
+    const customCompleted =
+      (getFirst('X-SPANSLATE-COMPLETED')?.value ?? getFirst('X-CHRONOBLOCK-COMPLETED')?.value)
+        ?.toUpperCase() === 'TRUE';
+    const customColorHex =
+      getFirst('X-SPANSLATE-COLOR')?.value ?? getFirst('X-CHRONOBLOCK-COLOR')?.value;
+    const customWorkLoc = (getFirst('X-SPANSLATE-WORKLOC')?.value ??
+      getFirst('X-CHRONOBLOCK-WORKLOC')?.value) as
       | 'office'
       | 'home'
       | 'custom'

@@ -16,8 +16,9 @@ import { getNextDistinctColor, normalizeRgb } from '../utils/colors';
 import { addDays, diffDays } from '../utils/dates';
 import { importBlocksFromIcs } from '../utils/ics';
 
-const STORAGE_KEY_V2 = 'chronoblock_calendar_data_v2';
-const STORAGE_KEY_V1 = 'chronoblock_calendar_data_v1';
+const STORAGE_KEY_SPANSLATE = 'spanslate_calendar_data_v2';
+const LEGACY_STORAGE_KEY_V2 = 'chronoblock_calendar_data_v2';
+const LEGACY_STORAGE_KEY_V1 = 'chronoblock_calendar_data_v1';
 const MAX_HISTORY = 60;
 
 function generateId(prefix: string): string {
@@ -263,16 +264,12 @@ function stripRuntimeFields(block: WorkBlock): WorkBlock {
 
 function loadInitialData(): CalendarData {
   try {
-    const rawV2 = localStorage.getItem(STORAGE_KEY_V2);
-    if (rawV2) {
-      const parsed = validateCalendarData(JSON.parse(rawV2));
-      if (parsed) return parsed;
-    }
-    // Seamless migration from v1
-    const rawV1 = localStorage.getItem(STORAGE_KEY_V1);
-    if (rawV1) {
-      const parsed = validateCalendarData(JSON.parse(rawV1));
-      if (parsed) return parsed;
+    for (const key of [STORAGE_KEY_SPANSLATE, LEGACY_STORAGE_KEY_V2, LEGACY_STORAGE_KEY_V1]) {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = validateCalendarData(JSON.parse(raw));
+        if (parsed) return parsed;
+      }
     }
   } catch {
     // Ignore malformed localStorage data and use defaults
@@ -288,7 +285,7 @@ export function useCalendarStore() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY_V2, JSON.stringify(data));
+      localStorage.setItem(STORAGE_KEY_SPANSLATE, JSON.stringify(data));
     } catch {
       // Ignore quota errors
     }

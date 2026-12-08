@@ -1,6 +1,6 @@
-# ChronoBlock — 多尺度工作區塊行事曆（Google Calendar 完整本機相容版）
+# SpanSlate — 多尺度畫板行事曆（Google Calendar 完整本機相容版）
 
-一個結合 **ChronoBlock 多尺度 2D 視窗縮放**（年 / 月 / 日 / 上中下午 / 小時 / 分鐘）與 **Google Calendar 完整本機相容功能** 的高效行事曆工具。
+一個結合 **SpanSlate 多尺度 2D 畫板視窗縮放**（年 / 月 / 日 / 上中下午 / 小時 / 分鐘）與 **Google Calendar 完整本機相容功能** 的高效行事曆工具。
 
 ## 核心功能
 

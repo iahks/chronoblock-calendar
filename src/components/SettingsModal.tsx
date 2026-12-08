@@ -284,7 +284,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <section className="settings-section">
             <h4 className="settings-section-title">
               <Keyboard size={14} />
-              <span>Google Calendar + ChronoBlock 快捷鍵</span>
+              <span>Google Calendar + SpanSlate 快捷鍵</span>
             </h4>
             <div className="shortcuts-grid">
               <div><kbd>1</kbd>–<kbd>7</kbd> 切換年/月/日/時段/時/分/時間表</div>

@@ -69,7 +69,7 @@ export function useReminders(blocks: WorkBlock[], settings: CalendarSettings) {
                   ? `現在開始 · ${timeStr}`
                   : `${rem.minutes} 分鐘後開始 · ${timeStr}`;
               try {
-                new Notification(`ChronoBlock 提醒：${blk.title}`, {
+                new Notification(`SpanSlate 提醒：${blk.title}`, {
                   body,
                   tag: alertId,
                 });

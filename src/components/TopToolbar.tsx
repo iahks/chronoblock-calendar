@@ -137,7 +137,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           <div className="brand-icon">
             <CalendarIcon size={16} />
           </div>
-          <span className="brand-name">ChronoBlock</span>
+          <span className="brand-name">SpanSlate</span>
         </div>
 
         <div className="nav-controls">
